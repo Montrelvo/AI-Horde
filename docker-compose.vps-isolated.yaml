@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 Joseph Wilson
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Isolated VPS overlay: HTTPS on 443 via Caddy, optional MinIO, and no published
+# Horde port. Use with:
+#   docker compose -f docker-compose.yaml -f docker-compose.vps-isolated.yaml up -d
+# Add MinIO with:
+#   docker compose -f docker-compose.yaml -f docker-compose.vps-isolated.yaml --profile minio up -d
+
+services:
+  aihorde:
+    ports: []
+    environment:
+      - PROFILE=docker
+      - HORDE_ISOLATED=1
+    expose:
+      - "7001"
+
+  caddy:
+    image: caddy:2
+    container_name: horde_caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - HORDE_DOMAIN=${HORDE_DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - aihorde_network
+    depends_on:
+      - aihorde
+
+  minio:
+    image: minio/minio:latest
+    container_name: horde_minio
+    profiles: ["minio"]
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - minio_data:/data
+    expose:
+      - "9000"
+      - "9001"
+    networks:
+      - aihorde_network
+
+volumes:
+  caddy_data:
+  caddy_config:
+  minio_data:

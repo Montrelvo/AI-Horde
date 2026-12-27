@@ -2405,7 +2405,7 @@ class Workers(Resource):
         required=False,
         default=None,
         type=str,
-        help="Filter the workers by type (image, text or interrogation).",
+        help="Filter the workers by type (image, text, interrogation or video).",
         location="args",
     )
 
@@ -2521,7 +2521,7 @@ def _worker_page_parser() -> reqparse.RequestParser:
     )
     parser.add_argument(
         "type",
-        choices=["image", "text", "interrogation"],
+        choices=["image", "text", "interrogation", "video"],
         required=False,
         help="Only workers of this type.",
         location="args",

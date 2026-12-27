@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Joseph Wilson
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Automatic HTTPS on port 443 for an isolated Horde. Set HORDE_DOMAIN to the
+# public hostname that ComfyUI-Horde-Bridge and RunPod workers will call.
+
+{$HORDE_DOMAIN} {
+	encode gzip
+	reverse_proxy aihorde:7001
+}

@@ -70,6 +70,9 @@ from horde.classes.kobold.worker import (
 from horde.classes.stable.interrogation import Interrogation, InterrogationForms
 from horde.classes.stable.interrogation_worker import InterrogationWorker
 from horde.classes.stable.processing_generation import ImageProcessingGeneration
+from horde.classes.stable.video_processing_generation import VideoProcessingGeneration
+from horde.classes.stable.video_waiting_prompt import VideoWaitingPrompt
+from horde.classes.stable.video_worker import VideoWorker
 from horde.classes.stable.waiting_prompt import ImageWaitingPrompt
 from horde.classes.stable.worker import ImageWorker
 from horde.consts import (
@@ -109,6 +112,7 @@ from horde.request_scheduling import (
     get_request_assignment_pressure,
 )
 from horde.utils import datetime_parser, hash_api_key, validate_regex
+from horde.video import is_allowed_video_model, load_video_model_allowlist
 from horde.worker_pages import WorkerListSort, WorkerPageCursor, WorkerPageFilters
 from horde.worker_rows import WorkerListView
 
@@ -118,10 +122,12 @@ WORKER_CLASS_MAP = {
     "image": ImageWorker,
     "text": TextWorker,
     "interrogation": InterrogationWorker,
+    "video": VideoWorker,
 }
 WP_CLASS_MAP = {
     "image": ImageWaitingPrompt,
     "text": TextWaitingPrompt,
+    "video": VideoWaitingPrompt,
 }
 
 
@@ -326,6 +332,8 @@ def get_active_workers(worker_type=None):
             .filter(InterrogationWorker.last_check_in > datetime.utcnow() - timedelta(seconds=300))
             .all()
         )
+    if worker_type is None or worker_type == "video":
+        active_workers += db.session.query(VideoWorker).filter(VideoWorker.last_check_in > datetime.utcnow() - timedelta(seconds=300)).all()
     return active_workers
 
 
@@ -409,7 +417,7 @@ def get_active_workers_for_details() -> list[WorkerTemplate]:
     return _query_workers_for_details(lambda worker_class: worker_class.last_check_in > cutoff)
 
 
-_LISTED_WORKER_CLASSES: tuple[type[WorkerTemplate], ...] = (ImageWorker, TextWorker, InterrogationWorker)
+_LISTED_WORKER_CLASSES: tuple[type[WorkerTemplate], ...] = (ImageWorker, TextWorker, InterrogationWorker, VideoWorker)
 """The worker classes included in the worker lists. Their rows share the ``workers`` table."""
 
 
@@ -890,6 +898,8 @@ def count_active_workers(worker_class="image"):
         WorkerClass = InterrogationWorker
     if worker_class == "text":
         WorkerClass = TextWorker
+    if worker_class == "video":
+        WorkerClass = VideoWorker
     active_workers = db.session.query(WorkerClass).filter(WorkerClass.last_check_in > datetime.utcnow() - timedelta(seconds=300)).count()
     active_workers_threads = (
         db.session.query(func.sum(WorkerClass.threads).label("threads"))
@@ -1241,6 +1251,7 @@ def get_available_models(filter_model_name: str = None):
     for model_type, worker_class, wp_class, procgen_class in [
         ("image", ImageWorker, ImageWaitingPrompt, ImageProcessingGeneration),
         ("text", TextWorker, TextWaitingPrompt, TextProcessingGeneration),
+        ("video", VideoWorker, VideoWaitingPrompt, VideoProcessingGeneration),
     ]:
         # To avoid abuse, when looking for filtered model names, we are searching only in known models and specials
         if (
@@ -1248,6 +1259,7 @@ def get_available_models(filter_model_name: str = None):
             and filter_model_name not in model_reference.stable_diffusion_names
             and filter_model_name not in model_reference.testing_models
             and filter_model_name not in model_reference.text_model_names
+            and not is_allowed_video_model(filter_model_name)
             and "horde_special" not in filter_model_name
             and filter_model_name != "SDXL_beta::stability.ai#6901"
         ):
@@ -1295,7 +1307,12 @@ def get_available_models(filter_model_name: str = None):
             models_dict[model_name]["performance"] = model_avg_performances.get(model_name, 0)
             models_dict[model_name]["workers"] = []
 
-        known_models = [filter_model_name] if filter_model_name else list(model_reference.stable_diffusion_names)
+        if filter_model_name:
+            known_models = [filter_model_name]
+        elif model_type == "video":
+            known_models = list(load_video_model_allowlist())
+        else:
+            known_models = list(model_reference.stable_diffusion_names)
         ophan_models = (
             db.session.query(
                 WPModels.model,
@@ -1376,6 +1393,8 @@ def retrieve_available_models(model_type=None, min_count=None, max_count=None, m
         model_check = model_reference.is_known_image_model
         if model_type == "text":
             model_check = model_reference.is_known_text_model
+        if model_type == "video":
+            model_check = is_allowed_video_model
         if model_state == "known" and model_check(model_name):
             return True
         if model_state == "custom" and not model_check(model_name):
@@ -1615,6 +1634,8 @@ def _count_waiting_requests(user, models=None, request_type="image", proxied_acc
     wp_class = ImageWaitingPrompt
     if request_type == "text":
         wp_class = TextWaitingPrompt
+    if request_type == "video":
+        wp_class = VideoWaitingPrompt
 
     subject_conditions = [wp_class.user_id == user.id]
     if proxied_account is not None:
@@ -3098,6 +3119,140 @@ def get_progen_by_id(procgen_id):
     )
 
 
+def get_video_wp_by_id(wp_id, lite=False):
+    """Return a video waiting prompt by id, or None when the id is not a video request."""
+    try:
+        wp_uuid = uuid.UUID(wp_id)
+    except ValueError:
+        logger.debug(f"Non-UUID wp_id sent: '{wp_id}'.")
+        return None
+    if SQLITE_MODE:
+        wp_uuid = str(wp_uuid)
+    if lite:
+        query = db.session.query(VideoWaitingPrompt).options(noload(VideoWaitingPrompt.processing_gens))
+    else:
+        query = db.session.query(VideoWaitingPrompt)
+    return query.filter_by(id=wp_uuid).first()
+
+
+def get_video_progen_by_id(procgen_id):
+    """Return a video processing generation by id, or None when the id is not a video job."""
+    try:
+        procgen_uuid = uuid.UUID(procgen_id)
+    except ValueError:
+        logger.debug(f"Non-UUID procgen_id sent: '{procgen_id}'.")
+        return None
+    if SQLITE_MODE:
+        procgen_uuid = str(procgen_uuid)
+    return (
+        db.session.query(VideoProcessingGeneration)
+        .options(
+            joinedload(VideoProcessingGeneration.wp).joinedload(VideoWaitingPrompt.user),
+            joinedload(VideoProcessingGeneration.worker).joinedload(VideoWorker.user),
+        )
+        .filter_by(id=procgen_uuid)
+        .first()
+    )
+
+
+def get_sorted_video_wp_filtered_to_worker(
+    worker: VideoWorker,
+    models_list: Any = None,
+    priority_user_ids: Collection[int] | None = None,
+    page: int = 0,
+    *,
+    excluded_ids: Collection[Any] = (),
+    page_size: int | None = None,
+) -> list[VideoWaitingPrompt]:
+    """Return one page of video requests for a worker's pop, in queue order, without locking them."""
+    if models_list is None:
+        models_list = []
+    if page_size is None:
+        page_size = pop_scan_page_size(POP_SCAN_PAGE_SIZES, page)
+    wp_serves_model = (
+        db.session.query(WPModels.id).filter(WPModels.wp_id == VideoWaitingPrompt.id, WPModels.model.in_(models_list)).exists()
+    )
+    wp_names_any_model = db.session.query(WPModels.id).filter(WPModels.wp_id == VideoWaitingPrompt.id).exists()
+    wp_targets_this_worker = (
+        db.session.query(WPAllowedWorkers.id)
+        .filter(WPAllowedWorkers.wp_id == VideoWaitingPrompt.id, WPAllowedWorkers.worker_id == worker.id)
+        .exists()
+    )
+    wp_has_worker_targets = db.session.query(WPAllowedWorkers.id).filter(WPAllowedWorkers.wp_id == VideoWaitingPrompt.id).exists()
+    final_wp_list = (
+        db.session.query(VideoWaitingPrompt)
+        .options(
+            noload(VideoWaitingPrompt.processing_gens),
+            selectinload(VideoWaitingPrompt.models),
+            selectinload(VideoWaitingPrompt.tricked_workers),
+            selectinload(VideoWaitingPrompt.workers),
+        )
+        .filter(
+            queued_request_condition(VideoWaitingPrompt),
+            or_(wp_serves_model, ~wp_names_any_model),
+            or_(
+                VideoWaitingPrompt.safe_ip.is_(True),
+                worker.allow_unsafe_ipaddr is True,
+            ),
+            or_(
+                VideoWaitingPrompt.nsfw.is_(False),
+                worker.nsfw is True,
+            ),
+            or_(
+                VideoWaitingPrompt.trusted_workers.is_(False),
+                worker.user.trusted is True,
+            ),
+            or_(
+                worker.extra_slow_worker is False,
+                and_(
+                    worker.extra_slow_worker is True,
+                    VideoWaitingPrompt.extra_slow_workers.is_(True),
+                ),
+            ),
+        )
+    )
+    if priority_user_ids:
+        final_wp_list = final_wp_list.filter(VideoWaitingPrompt.user_id.in_(priority_user_ids))
+        final_wp_list = final_wp_list.filter(
+            or_(
+                worker.maintenance is False,
+                VideoWaitingPrompt.user_id.in_(priority_user_ids),
+            ),
+            or_(
+                ~wp_has_worker_targets,
+                and_(
+                    VideoWaitingPrompt.worker_blacklist.is_(False),
+                    wp_targets_this_worker,
+                ),
+                and_(
+                    VideoWaitingPrompt.worker_blacklist.is_(True),
+                    ~wp_targets_this_worker,
+                ),
+            ),
+        )
+    else:
+        final_wp_list = final_wp_list.filter(
+            or_(
+                worker.maintenance is False,
+                VideoWaitingPrompt.user_id == worker.user_id,
+            ),
+        )
+        final_wp_list = final_wp_list.filter(
+            or_(
+                ~wp_has_worker_targets,
+                and_(
+                    VideoWaitingPrompt.worker_blacklist.is_(False),
+                    wp_targets_this_worker,
+                ),
+                and_(
+                    VideoWaitingPrompt.worker_blacklist.is_(True),
+                    ~wp_targets_this_worker,
+                ),
+            ),
+        )
+    return read_pop_scan_page(final_wp_list, VideoWaitingPrompt, excluded_ids=excluded_ids, page_size=page_size)
+
+
 def get_interrogation_by_id(i_id):
     try:
         i_uuid = uuid.UUID(i_id)
@@ -3155,6 +3310,7 @@ def refresh_worker_performances_cache(request_type="image"):
     ret_dict = {
         "image": retrieve_worker_performances(ImageWorker),
         "text": retrieve_worker_performances(TextWorker),
+        "video": retrieve_worker_performances(VideoWorker),
     }
     try:
         hr.horde_r_setex("worker_performances_avg_cache", timedelta(seconds=30), ret_dict["image"])
@@ -3162,6 +3318,11 @@ def refresh_worker_performances_cache(request_type="image"):
             "text_worker_performances_avg_cache",
             timedelta(seconds=30),
             ret_dict["text"],
+        )
+        hr.horde_r_setex(
+            "video_worker_performances_avg_cache",
+            timedelta(seconds=30),
+            ret_dict["video"],
         )
     except Exception as err:
         logger.debug(f"Error when trying to set worker performances cache: {err}. Retrieving from DB.")
@@ -3173,6 +3334,8 @@ def get_request_avg(request_type="image"):
         return retrieve_worker_performances(WORKER_CLASS_MAP[request_type])
     if request_type == "image":
         perf_cache = hr.horde_r_get("worker_performances_avg_cache")
+    elif request_type == "video":
+        perf_cache = hr.horde_r_get("video_worker_performances_avg_cache")
     else:
         perf_cache = hr.horde_r_get("text_worker_performances_avg_cache")
     if not perf_cache:
@@ -3183,7 +3346,7 @@ def get_request_avg(request_type="image"):
 def _waiting_prompt_has_inflight_generation(waiting_prompt: WaitingPrompt) -> bool:
     """Return whether a real generation is currently serving the request."""
 
-    if waiting_prompt.wp_type not in {"image", "text"}:
+    if waiting_prompt.wp_type not in {"image", "text", "video"}:
         return False
     return (
         db.session.query(ProcessingGeneration.id)
@@ -3241,6 +3404,8 @@ def _iter_eligible_workers_for_request(
             worker_class = ImageWorker
         elif isinstance(waiting_prompt, TextWaitingPrompt):
             worker_class = TextWorker
+        elif isinstance(waiting_prompt, VideoWaitingPrompt):
+            worker_class = VideoWorker
         else:
             return
         request_inputs = waiting_prompt.get_eligibility_inputs()
@@ -3676,8 +3841,7 @@ def _measure_text_tokens_per_second(waiting_prompt: WaitingPrompt, eligible_work
         return 0.0
     return float(
         sum(
-            get_effective_text_worker_speed(eligible_worker.worker.speed)
-            * max(eligible_worker.worker.threads, 1)
+            get_effective_text_worker_speed(eligible_worker.worker.speed) * max(eligible_worker.worker.threads, 1)
             for eligible_worker in eligible_workers
         ),
     )
@@ -3844,10 +4008,7 @@ def _get_active_worker_dispatches(
         .distinct()
         .all()
     )
-    return tuple(
-        ActiveWorkerDispatch(worker_id=str(row.worker_id), dispatch_id=str(row.dispatch_batch_id))
-        for row in active_rows
-    )
+    return tuple(ActiveWorkerDispatch(worker_id=str(row.worker_id), dispatch_id=str(row.dispatch_batch_id)) for row in active_rows)
 
 
 def wp_has_valid_workers(wp: WaitingPrompt) -> bool:

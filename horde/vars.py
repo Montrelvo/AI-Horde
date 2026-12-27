@@ -8,11 +8,13 @@ from uuid import uuid4
 thing_names = {
     "image": "megapixelsteps",
     "text": "tokens",
+    "video": "megapixelsteps",
 }
 
 raw_thing_names = {
     "image": "pixelsteps",
     "text": "tokens",
+    "video": "pixelsteps",
 }
 
 # The division that converts raw thing to thing
@@ -20,11 +22,13 @@ thing_divisors = {
     "image": 1000000,
     "text": 1,
     "interrogation": 1,
+    "video": 1000000,
 }
 
 suspicion_thresholds = {
     "image": 20,
     "text": 150,
+    "video": 20,
 }
 icon = {
     "image": 1000000,

@@ -10,6 +10,7 @@ import horde.apis.v2.stable as stable
 import horde.apis.v2.stable_styles as stable_styles
 import horde.apis.v2.styles as styles
 import horde.apis.v2.supporters as supporters
+import horde.apis.v2.video as video
 from horde.apis.v2.base import api
 
 api.add_resource(stable.ImageAsyncGenerate, "/generate/async")
@@ -30,6 +31,11 @@ api.add_resource(kobold.TextAsyncRequest, "/generate/text/request/<string:id>")
 api.add_resource(kobold.TextJobPop, "/generate/text/pop")
 api.add_resource(kobold.TextJobSubmit, "/generate/text/submit")
 api.add_resource(kobold.TextJobProgress, "/generate/text/progress")
+api.add_resource(video.VideoAsyncGenerate, "/generate/video/async")
+api.add_resource(video.VideoAsyncStatus, "/generate/video/status/<string:id>")
+api.add_resource(video.VideoAsyncCheck, "/generate/video/check/<string:id>")
+api.add_resource(video.VideoJobPop, "/generate/video/pop")
+api.add_resource(video.VideoJobSubmit, "/generate/video/submit")
 api.add_resource(kobold.ChatAsyncGenerate, "/generate/chat/async")
 api.add_resource(kobold.ChatAsyncStatus, "/generate/chat/status/<string:id>")
 api.add_resource(kobold_styles.TextStyle, "/styles/text")
