@@ -28,6 +28,7 @@ WORKER_TYPE_IDENTITIES: dict[str, str] = {
     "image": "stable_worker",
     "text": "text_worker",
     "interrogation": "interrogation_worker",
+    "video": "video_worker",
 }
 """The API worker types, mapped to the polymorphic identities stored in ``workers.worker_type``."""
 
@@ -105,7 +106,7 @@ class PausedWorkerReview(TypedDict):
     name: str
     """The worker name."""
     type: str
-    """The worker type: image, text or interrogation."""
+    """The worker type: image, text, interrogation or video."""
     owner_id: int
     """The owning account's ID."""
     owner: str

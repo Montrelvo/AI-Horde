@@ -17,29 +17,140 @@ from PIL import Image
 
 from horde.logger import logger
 
-r2_transient_account = os.getenv(
-    "R2_TRANSIENT_ACCOUNT",
-    "https://a223539ccf6caa2d76459c9727d276e6.r2.cloudflarestorage.com",
-)
-r2_permanent_account = os.getenv(
-    "R2_PERMANENT_ACCOUNT",
-    "https://a223539ccf6caa2d76459c9727d276e6.r2.cloudflarestorage.com",
-)
-r2_transient_bucket = os.getenv("R2_TRANSIENT_BUCKET", "stable-horde")
-r2_permanent_bucket = os.getenv("R2_PERMANENT_BUCKET", "stable-horde")
-r2_source_image_bucket = os.getenv("R2_SOURCE_IMAGE_BUCKET", "stable-horde-source-images")
+HAIDRA_R2_ACCOUNT = "https://a223539ccf6caa2d76459c9727d276e6.r2.cloudflarestorage.com"
+"""The public Haidra Cloudflare R2 account. Isolated deployments must not fall back to it."""
+
+
+def horde_isolated_mode(environ: Mapping[str, str] | None = None) -> bool:
+    """Return whether this process is an isolated Horde that must not use Haidra storage defaults."""
+    env = os.environ if environ is None else environ
+    return env.get("HORDE_ISOLATED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _first_env(environ: Mapping[str, str], *names: str) -> str | None:
+    for name in names:
+        value = environ.get(name, "").strip()
+        if value:
+            return value
+    return None
+
+
+def resolve_object_storage_settings(environ: Mapping[str, str] | None = None) -> dict[str, str | None]:
+    """Return the S3/R2/MinIO settings for this process.
+
+    Isolated mode requires an explicit endpoint, bucket and credentials, and refuses Haidra's
+    default account. Public deployments keep the historical defaults when nothing is set.
+    """
+    env = os.environ if environ is None else environ
+    isolated = horde_isolated_mode(env)
+    endpoint = _first_env(env, "S3_ENDPOINT_URL", "R2_TRANSIENT_ACCOUNT")
+    permanent_endpoint = _first_env(env, "S3_ENDPOINT_URL", "R2_PERMANENT_ACCOUNT") or endpoint
+    bucket = _first_env(env, "S3_BUCKET", "R2_TRANSIENT_BUCKET", "R2_VIDEO_BUCKET")
+    permanent_bucket = _first_env(env, "R2_PERMANENT_BUCKET") or bucket
+    source_bucket = _first_env(env, "R2_SOURCE_IMAGE_BUCKET") or bucket
+    access_key = _first_env(env, "AWS_ACCESS_KEY_ID", "S3_ACCESS_KEY_ID")
+    secret_key = _first_env(env, "AWS_SECRET_ACCESS_KEY", "S3_SECRET_ACCESS_KEY")
+    region = _first_env(env, "AWS_DEFAULT_REGION", "S3_REGION") or "auto"
+    public_base_url = _first_env(env, "R2_PUBLIC_BASE_URL", "S3_PUBLIC_BASE_URL")
+    addressing_style = _first_env(env, "S3_ADDRESSING_STYLE")
+    if isolated:
+        missing = [
+            name
+            for name, value in (
+                ("S3_ENDPOINT_URL or R2_TRANSIENT_ACCOUNT", endpoint),
+                ("S3_BUCKET or R2_TRANSIENT_BUCKET", bucket),
+                ("AWS_ACCESS_KEY_ID", access_key),
+                ("AWS_SECRET_ACCESS_KEY", secret_key),
+            )
+            if not value
+        ]
+        if missing:
+            raise RuntimeError(
+                "Isolated Horde storage is not configured. Set "
+                + ", ".join(missing)
+                + ". Isolated mode never falls back to Haidra's R2 buckets.",
+            )
+        if endpoint and HAIDRA_R2_ACCOUNT in endpoint:
+            raise RuntimeError("Isolated Horde storage must not use Haidra's Cloudflare R2 account.")
+        if addressing_style is None:
+            addressing_style = "path"
+    else:
+        endpoint = endpoint or HAIDRA_R2_ACCOUNT
+        permanent_endpoint = permanent_endpoint or HAIDRA_R2_ACCOUNT
+        bucket = bucket or "stable-horde"
+        permanent_bucket = permanent_bucket or "stable-horde"
+        source_bucket = source_bucket or "stable-horde-source-images"
+    return {
+        "endpoint": endpoint,
+        "permanent_endpoint": permanent_endpoint,
+        "bucket": bucket,
+        "permanent_bucket": permanent_bucket,
+        "source_bucket": source_bucket,
+        "access_key": access_key,
+        "secret_key": secret_key,
+        "region": region,
+        "public_base_url": public_base_url,
+        "addressing_style": addressing_style,
+        "isolated": "1" if isolated else "0",
+    }
+
+
+def build_object_storage_client(
+    *,
+    endpoint_url: str,
+    access_key: str | None = None,
+    secret_key: str | None = None,
+    region_name: str | None = None,
+    addressing_style: str | None = None,
+):
+    """Return a boto3 S3 client for Cloudflare R2 or MinIO."""
+    client_kwargs: dict[str, object] = {"endpoint_url": endpoint_url}
+    if access_key:
+        client_kwargs["aws_access_key_id"] = access_key
+    if secret_key:
+        client_kwargs["aws_secret_access_key"] = secret_key
+    if region_name:
+        client_kwargs["region_name"] = region_name
+    if addressing_style:
+        client_kwargs["config"] = Config(signature_version="s3v4", s3={"addressing_style": addressing_style})
+    return boto3.client("s3", **client_kwargs)
+
+
+_storage_settings = resolve_object_storage_settings()
+r2_transient_account = _storage_settings["endpoint"]
+r2_permanent_account = _storage_settings["permanent_endpoint"]
+r2_transient_bucket = _storage_settings["bucket"]
+r2_permanent_bucket = _storage_settings["permanent_bucket"]
+r2_source_image_bucket = os.getenv("R2_SOURCE_IMAGE_BUCKET", _storage_settings["source_bucket"] or "stable-horde-source-images")
+r2_public_base_url = _storage_settings["public_base_url"]
 r2_chat_messages_bucket = os.getenv("R2_CHAT_MESSAGES_BUCKET", r2_source_image_bucket)
 """The bucket of chat requests' offloaded messages objects. It defaults to the source image bucket, beside the
 requests' images, so an existing layout is unchanged unless a deployment keeps text payloads in a bucket of their
 own."""
 
-s3_client = boto3.client("s3", endpoint_url=r2_transient_account)
-s3_client_shared = boto3.client(
-    "s3",
-    endpoint_url=r2_permanent_account,
-    aws_access_key_id=os.getenv("SHARED_AWS_ACCESS_ID"),
-    aws_secret_access_key=os.getenv("SHARED_AWS_ACCESS_KEY"),
-)
+if horde_isolated_mode() or os.getenv("S3_ENDPOINT_URL"):
+    s3_client = build_object_storage_client(
+        endpoint_url=r2_transient_account,
+        access_key=_storage_settings["access_key"],
+        secret_key=_storage_settings["secret_key"],
+        region_name=_storage_settings["region"],
+        addressing_style=_storage_settings["addressing_style"],
+    )
+    s3_client_shared = build_object_storage_client(
+        endpoint_url=r2_permanent_account,
+        access_key=os.getenv("SHARED_AWS_ACCESS_ID") or _storage_settings["access_key"],
+        secret_key=os.getenv("SHARED_AWS_ACCESS_KEY") or _storage_settings["secret_key"],
+        region_name=_storage_settings["region"],
+        addressing_style=_storage_settings["addressing_style"],
+    )
+else:
+    s3_client = boto3.client("s3", endpoint_url=r2_transient_account)
+    s3_client_shared = boto3.client(
+        "s3",
+        endpoint_url=r2_permanent_account,
+        aws_access_key_id=os.getenv("SHARED_AWS_ACCESS_ID"),
+        aws_secret_access_key=os.getenv("SHARED_AWS_ACCESS_KEY"),
+    )
 old_r2 = boto3.client(
     "s3",
     endpoint_url="https://eu2.contabostorage.com",
@@ -565,3 +676,72 @@ def evidence_text_url(event_id: int) -> str | None:
         },
         expires_in=EVIDENCE_TEXT_URL_SECONDS,
     )
+
+
+def video_object_key(procgen_id: str, extension: str = "webp") -> str:
+    """Return the object key for one video generation."""
+    return f"{procgen_id}.{extension.lstrip('.')}"
+
+
+def generate_video_upload_url(procgen_id: str, *, extension: str = "webp", expires_in: int | None = None) -> str:
+    """Return a presigned PUT URL for a video object keyed ``{procgen_id}.{extension}``."""
+    from horde.video import content_type_for_extension, video_presign_seconds
+
+    return generate_presigned_url(
+        client=s3_client,
+        client_method="put_object",
+        method_parameters={
+            "Bucket": r2_transient_bucket,
+            "Key": video_object_key(procgen_id, extension),
+            "ContentType": content_type_for_extension(extension),
+        },
+        expires_in=expires_in or video_presign_seconds(),
+    )
+
+
+def generate_video_download_url(procgen_id: str, *, extension: str = "webp", expires_in: int | None = None) -> str:
+    """Return a public or presigned download URL for a stored video object."""
+    from horde.video import video_presign_seconds
+
+    key = video_object_key(procgen_id, extension)
+    if r2_public_base_url:
+        return f"{r2_public_base_url.rstrip('/')}/{key}"
+    return generate_presigned_url(
+        client=s3_client,
+        client_method="get_object",
+        method_parameters={"Bucket": r2_transient_bucket, "Key": key},
+        expires_in=expires_in or video_presign_seconds(),
+    )
+
+
+def upload_generated_video_bytes(payload: bytes, filename: str, *, extension: str = "webp") -> bool:
+    """Upload raw video bytes without decoding or re-encoding frames."""
+    from horde.video import content_type_for_extension
+
+    try:
+        s3_client.put_object(
+            Bucket=r2_transient_bucket,
+            Key=filename,
+            Body=payload,
+            ContentType=content_type_for_extension(extension),
+        )
+    except ClientError as err:
+        logger.error(f"Error encountered while uploading video {filename}: {err}")
+        return False
+    return True
+
+
+def download_procgen_bytes(procgen_id: str, *, extension: str = "webp") -> bytes | None:
+    """Return the stored bytes of a video generation, without decoding them."""
+    try:
+        response = s3_client.get_object(Bucket=r2_transient_bucket, Key=video_object_key(procgen_id, extension))
+        with closing(response["Body"]) as body:
+            return body.read()
+    except ClientError as err:
+        logger.error(f"Error encountered while downloading video {procgen_id}.{extension}: {err}")
+        return None
+
+
+def video_object_exists(procgen_id: str, *, extension: str = "webp") -> bool:
+    """Return whether the video object for ``procgen_id`` is present in the transient bucket."""
+    return file_exists(s3_client, r2_transient_bucket, video_object_key(procgen_id, extension))

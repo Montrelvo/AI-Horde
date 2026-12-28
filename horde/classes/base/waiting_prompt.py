@@ -30,6 +30,7 @@ from horde.classes.base.kudos import KudosReservation, StyleReward, kudos_event
 from horde.classes.base.processing_generation import ProcessingGeneration
 from horde.classes.kobold.processing_generation import TextProcessingGeneration
 from horde.classes.stable.processing_generation import ImageProcessingGeneration
+from horde.classes.stable.video_processing_generation import VideoProcessingGeneration
 from horde.countermeasures import CounterMeasures
 from horde.database.kudos_legacy_projection import project_style_reward
 from horde.enums import RequestTerminalOutcome
@@ -76,6 +77,7 @@ procgen_classes = {
     "template": ProcessingGeneration,
     "image": ImageProcessingGeneration,
     "text": TextProcessingGeneration,
+    "video": VideoProcessingGeneration,
 }
 
 WP_ACTIVATION_MAX_ATTEMPTS = 4

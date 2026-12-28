@@ -268,7 +268,7 @@ class WorkerPageFilters:
     """
 
     worker_type: str | None = None
-    """Only workers of this type: image, text or interrogation."""
+    """Only workers of this type: image, text, interrogation or video."""
     model: str | None = None
     """Only workers advertising this model name, compared exactly."""
     team_id: str | None = None

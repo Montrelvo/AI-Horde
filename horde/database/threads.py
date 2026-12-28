@@ -160,7 +160,7 @@ def store_prioritized_wp_queue():
     image status reads only the precomputed positions.
     """
     with get_app().app_context():
-        for wp_type in ["image", "text"]:
+        for wp_type in ["image", "text", "video"]:
             wp_queue = query_prioritized_wps(wp_type)
             model_names_by_wp_id = query_prioritized_wp_model_names(wp_type) if wp_type == "text" else None
             thing_divisor = hv.thing_divisors[wp_type]

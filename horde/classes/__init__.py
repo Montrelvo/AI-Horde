@@ -41,6 +41,9 @@ from horde.classes.stable.known_image_models import KnownImageModel  # noqa 401
 
 # Importing for DB creation
 # noqa 401
+from horde.classes.stable.video_processing_generation import VideoProcessingGeneration  # noqa 401
+from horde.classes.stable.video_waiting_prompt import VideoWaitingPrompt  # noqa 401
+from horde.classes.stable.video_worker import VideoWorker  # noqa 401
 from horde.classes.stable.waiting_prompt import ImageWaitingPrompt  # noqa 401
 from horde.classes.stable.worker import ImageWorker  # noqa 401
 from horde.flask import db
@@ -131,6 +134,9 @@ __all__ = [
     "Team",
     "ImageWorker",
     "TextWorker",
+    "VideoWorker",
+    "VideoWaitingPrompt",
+    "VideoProcessingGeneration",
     "HordeSettings",
     "Filter",
     "stats",

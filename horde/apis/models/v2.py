@@ -612,7 +612,7 @@ class Models:
                 "type": fields.String(
                     example="image",
                     description="The Type of worker this is.",
-                    enum=["image", "text", "interrogation"],
+                    enum=["image", "text", "interrogation", "video"],
                 ),
                 "name": fields.String(description="The Name given to this worker."),
                 "id": fields.String(description="The UUID of this worker."),
