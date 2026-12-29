@@ -21,12 +21,14 @@ from horde.flask import db
 from horde.utils import hash_api_key
 from horde.video import (
     DEFAULT_VIDEO_MODELS,
+    MAX_VIDEO_NEGATIVE_PROMPT_CHARS,
     calculate_video_job_ttl,
     calculate_video_kudos,
     decode_video_generation_bytes,
     is_allowed_video_model,
     load_video_model_allowlist,
     looks_like_animated_webp,
+    normalize_video_negative_prompt,
     normalize_video_params,
     output_extension,
     validate_video_params,
@@ -88,7 +90,23 @@ class TestVideoParamsAndTtl:
         assert params["shift"] == 5.0
         assert params["output_format"] == "animated_webp"
         assert params["seed"] == 42
+        assert "negative_prompt" not in params
         validate_video_params(params)
+
+    def test_keeps_stripped_negative_prompt(self) -> None:
+        params = normalize_video_params({"negative_prompt": "  blurry, watermark  "})
+        assert params["negative_prompt"] == "blurry, watermark"
+        assert isinstance(params["negative_prompt"], str)
+
+    def test_omits_empty_negative_prompt(self) -> None:
+        assert "negative_prompt" not in normalize_video_params({"negative_prompt": ""})
+        assert "negative_prompt" not in normalize_video_params({"negative_prompt": "   "})
+        assert normalize_video_negative_prompt(None) is None
+
+    def test_caps_negative_prompt_length(self) -> None:
+        oversized = "n" * (MAX_VIDEO_NEGATIVE_PROMPT_CHARS + 25)
+        params = normalize_video_params({"negative_prompt": oversized})
+        assert params["negative_prompt"] == "n" * MAX_VIDEO_NEGATIVE_PROMPT_CHARS
 
     def test_rejects_unsupported_format(self) -> None:
         with pytest.raises(ValueError, match="output_format"):
@@ -242,6 +260,7 @@ class TestVideoRoutes:
         assert pop_payload["r2_upload"].endswith(".webp")
         assert pop_payload["ttl"] >= 600
         assert pop_payload["payload"]["prompt"] == "a paper boat drifting down a rain-soaked street"
+        assert pop_payload["payload"]["negative_prompt"] == "blurry"
         assert pop_payload["payload"]["output_format"] == "animated_webp"
 
         encoded = base64.b64encode(ANIMATED_WEBP_BYTES).decode("ascii")
@@ -310,3 +329,84 @@ class TestVideoRoutes:
         )
         assert submit_response.status_code == 200, submit_response.get_data(as_text=True)
         upload_spy.assert_not_called()
+
+    def _queue_and_pop_video(
+        self,
+        client,
+        api_key: str,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        worker_name: str,
+        body: dict[str, Any],
+    ) -> dict[str, Any]:
+        monkeypatch.setattr(
+            "horde.classes.stable.video_waiting_prompt.generate_video_upload_url",
+            lambda procgen_id, extension="webp": f"https://storage.example/{procgen_id}.{extension}",
+        )
+        monkeypatch.setattr(
+            "horde.apis.v2.base.CounterMeasures.is_ip_safe",
+            staticmethod(lambda ipaddr: True),
+        )
+        async_response = client.post(
+            "/api/v2/generate/video/async",
+            json=body,
+            headers=_headers(api_key),
+        )
+        assert async_response.status_code == 202, async_response.get_data(as_text=True)
+        pop_response = client.post(
+            "/api/v2/generate/video/pop",
+            json={"name": worker_name, "models": ["Wan 2.1 14B Alpha"]},
+            headers=_headers(api_key),
+        )
+        assert pop_response.status_code == 200, pop_response.get_data(as_text=True)
+        pop_payload = pop_response.get_json()
+        assert pop_payload["id"] is not None, pop_payload
+        return pop_payload
+
+    def test_negative_prompt_reaches_worker_pop_payload(
+        self,
+        client,
+        fake_redis,
+        make_user,
+        make_user_role,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _ensure_settings()
+        _, api_key = _user_with_key(make_user, make_user_role)
+        pop_payload = self._queue_and_pop_video(
+            client,
+            api_key,
+            monkeypatch,
+            worker_name="video-negative-worker",
+            body={
+                "prompt": "a kite over a lake",
+                "negative_prompt": "  blurry, watermark  ",
+                "models": ["Wan 2.1 14B Alpha"],
+                "r2": True,
+            },
+        )
+        assert pop_payload["payload"]["negative_prompt"] == "blurry, watermark"
+
+    def test_empty_negative_prompt_is_omitted_from_pop_payload(
+        self,
+        client,
+        fake_redis,
+        make_user,
+        make_user_role,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _ensure_settings()
+        _, api_key = _user_with_key(make_user, make_user_role)
+        pop_payload = self._queue_and_pop_video(
+            client,
+            api_key,
+            monkeypatch,
+            worker_name="video-empty-negative-worker",
+            body={
+                "prompt": "a kite over a lake",
+                "negative_prompt": "   ",
+                "models": ["Wan 2.1 14B Alpha"],
+                "r2": True,
+            },
+        )
+        assert "negative_prompt" not in pop_payload["payload"]
