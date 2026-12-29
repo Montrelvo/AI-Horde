@@ -171,6 +171,54 @@ class TestIsolatedStorageSettings:
         assert settings["bucket"] == "horde-video"
         assert settings["addressing_style"] == "path"
         assert settings["public_base_url"] == "https://cdn.example.com"
+        assert settings["public_endpoint"] is None
+
+    def test_isolated_mode_accepts_minio_root_credentials(self) -> None:
+        settings = r2.resolve_object_storage_settings(
+            {
+                "HORDE_ISOLATED": "1",
+                "S3_ENDPOINT_URL": "http://minio:9000",
+                "S3_BUCKET": "horde-video",
+                "AWS_ACCESS_KEY_ID": "",
+                "AWS_SECRET_ACCESS_KEY": "",
+                "MINIO_ROOT_USER": "horde",
+                "MINIO_ROOT_PASSWORD": "minio-secret",
+                "S3_PUBLIC_ENDPOINT_URL": "https://s3.horde.example.com",
+            },
+        )
+        assert settings["access_key"] == "horde"
+        assert settings["secret_key"] == "minio-secret"
+        assert settings["public_endpoint"] == "https://s3.horde.example.com"
+
+    def test_r2_keys_win_over_minio_root_credentials(self) -> None:
+        settings = r2.resolve_object_storage_settings(
+            {
+                "HORDE_ISOLATED": "1",
+                "S3_ENDPOINT_URL": "https://example.r2.cloudflarestorage.com",
+                "S3_BUCKET": "horde-video",
+                "AWS_ACCESS_KEY_ID": "r2-id",
+                "AWS_SECRET_ACCESS_KEY": "r2-secret",
+                "MINIO_ROOT_USER": "horde",
+                "MINIO_ROOT_PASSWORD": "minio-secret",
+            },
+        )
+        assert settings["access_key"] == "r2-id"
+        assert settings["secret_key"] == "r2-secret"
+        assert settings["endpoint"] == "https://example.r2.cloudflarestorage.com"
+
+    def test_empty_interpolated_minio_placeholders_are_rejected(self) -> None:
+        with pytest.raises(RuntimeError, match="AWS_ACCESS_KEY_ID or MINIO_ROOT_USER"):
+            r2.resolve_object_storage_settings(
+                {
+                    "HORDE_ISOLATED": "1",
+                    "S3_ENDPOINT_URL": "http://minio:9000",
+                    "S3_BUCKET": "horde-video",
+                    "AWS_ACCESS_KEY_ID": "",
+                    "AWS_SECRET_ACCESS_KEY": "",
+                    "MINIO_ROOT_USER": "",
+                    "MINIO_ROOT_PASSWORD": "",
+                },
+            )
 
     def test_video_upload_url_uses_procgen_extension(self, monkeypatch: pytest.MonkeyPatch) -> None:
         recorded: dict[str, Any] = {}

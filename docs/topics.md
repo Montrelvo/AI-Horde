@@ -96,6 +96,7 @@ procedure for one subject sit together.
 ### operations
 
 - How-to: [Run the OpenAI-compatible chat front](how-to/run_openai_chat_front.md)
+- How-to: [Deploy an isolated video Horde on a VPS](how-to/deploy_isolated_video_vps.md)
 - How-to: [Kudos ledger operations](how-to/kudos_ledger_operations.md)
 - How-to: [Review linked accounts and registration signals](how-to/review_linked_accounts.md)
 - How-to: [Grant and revoke service accounts](how-to/manage_service_accounts.md)

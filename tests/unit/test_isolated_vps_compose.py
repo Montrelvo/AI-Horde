@@ -17,7 +17,9 @@ pytestmark = pytest.mark.unit
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASE_COMPOSE = REPO_ROOT / "docker-compose.yaml"
 ISOLATED_OVERLAY = REPO_ROOT / "docker-compose.vps-isolated.yaml"
+CADDYFILE = REPO_ROOT / "deploy" / "Caddyfile"
 INTERNAL_SERVICES = ("aihorde", "aihorde_oai", "postgres", "redis")
+SILO_IMAGE = "pgsty/silo:RELEASE.2026-12-26T00-00-00Z"
 
 
 class _ComposeLoader(yaml.SafeLoader):
@@ -82,6 +84,13 @@ def test_isolated_overlay_requires_unique_postgres_password() -> None:
     horde_env = overlay["services"]["aihorde"]["environment"]
     assert "POSTGRES_PASS=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}" in horde_env
     assert "HORDE_ISOLATED=1" in horde_env
+    assert "MINIO_ROOT_USER=${MINIO_ROOT_USER:-}" in horde_env
+    assert "MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-}" in horde_env
+    assert not any(item.startswith("AWS_ACCESS_KEY_ID=") for item in horde_env)
+    overlay_text = ISOLATED_OVERLAY.read_text(encoding="utf-8")
+    assert "MINIO_ROOT_USER:?" not in overlay_text
+    assert "MINIO_ROOT_PASSWORD:?" not in overlay_text
+    assert "MINIO_DOMAIN:?" not in overlay_text
 
 
 def test_base_compose_still_publishes_development_ports() -> None:
@@ -115,3 +124,28 @@ def test_merged_isolated_publish_list_is_caddy_only() -> None:
     for name in INTERNAL_SERVICES:
         assert published[name] == []
     assert published.get("minio", []) == []
+
+
+def test_minio_image_is_a_pinned_silo_release() -> None:
+    overlay = _load_compose(ISOLATED_OVERLAY)
+    minio = overlay["services"]["minio"]
+    assert minio["image"] == SILO_IMAGE
+    assert "minio/minio" not in ISOLATED_OVERLAY.read_text(encoding="utf-8")
+    assert minio["command"] == ["server", "/data", "--console-address", ":9001"]
+    assert minio["environment"]["MINIO_ROOT_USER"] == "${MINIO_ROOT_USER:-}"
+    assert minio["environment"]["MINIO_ROOT_PASSWORD"] == "${MINIO_ROOT_PASSWORD:-}"
+
+
+def test_caddy_serves_minio_on_a_dedicated_host_without_stripping_a_prefix() -> None:
+    caddyfile = CADDYFILE.read_text(encoding="utf-8")
+    overlay = _load_compose(ISOLATED_OVERLAY)
+    caddy_env = overlay["services"]["caddy"]["environment"]
+
+    assert "handle_path" not in caddyfile
+    assert "/minio" not in caddyfile
+    assert "{$MINIO_CADDY_SITE:http://127.0.0.1}" in caddyfile
+    assert "reverse_proxy minio:9000" in caddyfile
+    assert "header_up Host {host}" in caddyfile
+    assert "MINIO_CADDY_SITE=${MINIO_DOMAIN:-http://127.0.0.1}" in caddy_env
+    aliases = overlay["services"]["caddy"]["networks"]["aihorde_network"]["aliases"]
+    assert aliases == ["${MINIO_DOMAIN:-minio.localhost}"]

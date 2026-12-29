@@ -4,19 +4,19 @@
 #
 # Automatic HTTPS on port 443 for an isolated Horde. Set HORDE_DOMAIN to the
 # public hostname that ComfyUI-Horde-Bridge and RunPod workers will call.
-# Optional MinIO stays unpublished; its S3 API is reached at /minio on the same
-# host. The MinIO console on 9001 is not proxied.
+# Optional MinIO stays unpublished. Its S3 API is served on MINIO_DOMAIN with
+# the original Host and path preserved so SigV4 presigned URLs verify. The
+# MinIO console on 9001 is not proxied. When MinIO is unused, Compose sets
+# MINIO_CADDY_SITE to an internal HTTP address.
 
 {$HORDE_DOMAIN} {
 	encode gzip
 
-	handle_path /minio/* {
-		reverse_proxy minio:9000 {
-			header_up Host {host}
-		}
-	}
+	reverse_proxy aihorde:7001
+}
 
-	handle {
-		reverse_proxy aihorde:7001
+{$MINIO_CADDY_SITE:http://127.0.0.1} {
+	reverse_proxy minio:9000 {
+		header_up Host {host}
 	}
 }

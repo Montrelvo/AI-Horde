@@ -13,9 +13,12 @@ substitute a recording fake client and assert the request shape.
 
 from __future__ import annotations
 
+import os
 from unittest.mock import Mock
+from urllib.parse import urlparse
 
 import pytest
+from dotenv import load_dotenv
 
 from horde import r2
 
@@ -301,3 +304,134 @@ class TestChatMessages:
         if gzipped:
             expected_object["ContentEncoding"] = "gzip"
         client.put_object.assert_called_once_with(**expected_object)
+
+
+class TestMinioPresignedUrls:
+    def test_path_style_url_on_dedicated_host_has_no_stripped_prefix(self) -> None:
+        client = r2.build_object_storage_client(
+            endpoint_url="https://s3.horde.example.com",
+            access_key="horde",
+            secret_key="minio-secret",
+            region_name="us-east-1",
+            addressing_style="path",
+        )
+        url = r2.generate_presigned_url(
+            client,
+            "put_object",
+            {"Bucket": "horde-video", "Key": "abc123.webp"},
+            expires_in=60,
+        )
+        parsed = urlparse(url)
+        assert parsed.scheme == "https"
+        assert parsed.netloc == "s3.horde.example.com"
+        assert parsed.path == "/horde-video/abc123.webp"
+        assert "/minio/" not in url
+
+    def test_public_endpoint_signs_urls_for_the_worker_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        internal = r2.build_object_storage_client(
+            endpoint_url="http://minio:9000",
+            access_key="horde",
+            secret_key="minio-secret",
+            region_name="us-east-1",
+            addressing_style="path",
+        )
+        public = r2.build_object_storage_client(
+            endpoint_url="https://s3.horde.example.com",
+            access_key="horde",
+            secret_key="minio-secret",
+            region_name="us-east-1",
+            addressing_style="path",
+        )
+        monkeypatch.setattr(r2, "s3_client", internal)
+        monkeypatch.setattr(r2, "s3_presign_client", public)
+
+        url = r2.generate_presigned_url(
+            internal,
+            "put_object",
+            {"Bucket": "horde-video", "Key": "abc123.webp"},
+            expires_in=60,
+        )
+        parsed = urlparse(url)
+        assert parsed.netloc == "s3.horde.example.com"
+        assert parsed.path == "/horde-video/abc123.webp"
+        assert "minio:9000" not in url
+
+    def test_r2_signing_stays_on_the_io_client_without_a_public_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        r2_client = r2.build_object_storage_client(
+            endpoint_url="https://example.r2.cloudflarestorage.com",
+            access_key="r2-id",
+            secret_key="r2-secret",
+            region_name="auto",
+        )
+        monkeypatch.setattr(r2, "s3_client", r2_client)
+        monkeypatch.setattr(r2, "s3_presign_client", None)
+
+        url = r2.generate_presigned_url(
+            r2_client,
+            "put_object",
+            {"Bucket": "horde-video", "Key": "abc123.webp"},
+            expires_in=60,
+        )
+        assert "example.r2.cloudflarestorage.com" in url
+        assert "s3.horde.example.com" not in url
+
+
+class TestMinioCredentialInterpolation:
+    def test_dotenv_placeholders_are_empty_without_minio_root_env(
+        self,
+        tmp_path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        env_file = tmp_path / ".env_docker"
+        env_file.write_text(
+            'AWS_ACCESS_KEY_ID="${MINIO_ROOT_USER}"\nAWS_SECRET_ACCESS_KEY="${MINIO_ROOT_PASSWORD}"\n',
+            encoding="utf-8",
+        )
+        monkeypatch.delenv("MINIO_ROOT_USER", raising=False)
+        monkeypatch.delenv("MINIO_ROOT_PASSWORD", raising=False)
+        monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+        monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+
+        load_dotenv(env_file)
+
+        assert not (os.environ.get("AWS_ACCESS_KEY_ID") or "").strip()
+        with pytest.raises(RuntimeError, match="never falls back"):
+            r2.resolve_object_storage_settings(
+                {
+                    "HORDE_ISOLATED": "1",
+                    "S3_ENDPOINT_URL": "http://minio:9000",
+                    "S3_BUCKET": "horde-video",
+                    "AWS_ACCESS_KEY_ID": "",
+                    "AWS_SECRET_ACCESS_KEY": "",
+                },
+            )
+
+    def test_dotenv_placeholders_expand_when_minio_root_env_is_present(
+        self,
+        tmp_path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        env_file = tmp_path / ".env_docker"
+        env_file.write_text(
+            'AWS_ACCESS_KEY_ID="${MINIO_ROOT_USER}"\nAWS_SECRET_ACCESS_KEY="${MINIO_ROOT_PASSWORD}"\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("MINIO_ROOT_USER", "horde")
+        monkeypatch.setenv("MINIO_ROOT_PASSWORD", "minio-secret")
+        monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+        monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+
+        load_dotenv(env_file)
+
+        assert os.environ["AWS_ACCESS_KEY_ID"] == "horde"
+        assert os.environ["AWS_SECRET_ACCESS_KEY"] == "minio-secret"
+        settings = r2.resolve_object_storage_settings(
+            {
+                "HORDE_ISOLATED": "1",
+                "S3_ENDPOINT_URL": "http://minio:9000",
+                "S3_BUCKET": "horde-video",
+                "AWS_ACCESS_KEY_ID": os.environ["AWS_ACCESS_KEY_ID"],
+                "AWS_SECRET_ACCESS_KEY": os.environ["AWS_SECRET_ACCESS_KEY"],
+            },
+        )
+        assert settings["access_key"] == "horde"
