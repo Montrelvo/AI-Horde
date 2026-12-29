@@ -75,6 +75,11 @@ def create_app(config: dict[str, object] | None = None) -> Flask:
     if config:
         app.config.update(config)
 
+    if not app.config.get("TESTING"):
+        from horde.isolated import require_isolated_postgres_password
+
+        require_isolated_postgres_password()
+
     if "SQLALCHEMY_DATABASE_URI" not in app.config:
         if SQLITE_MODE:
             logger.warning("Using SQLite for database")

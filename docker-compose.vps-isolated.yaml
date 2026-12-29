@@ -3,19 +3,41 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Isolated VPS overlay: HTTPS on 443 via Caddy, optional MinIO, and no published
-# Horde port. Use with:
+# Horde, Postgres, or Redis ports. Requires Docker Compose v2.24+ for `ports: !reset`.
+# Use with:
 #   docker compose -f docker-compose.yaml -f docker-compose.vps-isolated.yaml up -d
 # Add MinIO with:
 #   docker compose -f docker-compose.yaml -f docker-compose.vps-isolated.yaml --profile minio up -d
+#
+# Compose merges sequences, so `ports: []` would leave the base file's published
+# ports in place. `!reset []` replaces them. Only Caddy publishes host ports.
 
 services:
   aihorde:
-    ports: []
+    ports: !reset []
     environment:
       - PROFILE=docker
       - HORDE_ISOLATED=1
+      - POSTGRES_PASS=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     expose:
       - "7001"
+
+  aihorde_oai:
+    ports: !reset []
+    expose:
+      - "7002"
+
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    expose:
+      - "5432"
+
+  redis:
+    ports: !reset []
+    expose:
+      - "6379"
 
   caddy:
     image: caddy:2
@@ -25,7 +47,7 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      - HORDE_DOMAIN=${HORDE_DOMAIN}
+      - HORDE_DOMAIN=${HORDE_DOMAIN:?set HORDE_DOMAIN}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -42,6 +64,9 @@ services:
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
+      # Compose interpolates the whole file, including inactive profiles, so these
+      # cannot use `:?` without forcing MinIO credentials on R2-only deploys.
+      # Set both in the untracked `.env` before `--profile minio`.
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
     volumes:

@@ -7,9 +7,9 @@ audience: operators
 ---
 
 <!--
-SPDX-FileCopyrightText: 2026 Joseph Wilson
+    SPDX-FileCopyrightText: 2026 Joseph Wilson
 
-SPDX-License-Identifier: AGPL-3.0-or-later
+    SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 # Deploy an isolated video Horde on a VPS
@@ -18,21 +18,44 @@ This stack is a private Horde for video generation. It is separate from `aihorde
 
 Workers such as ComfyUI-Horde-Bridge and RunPod pods need a public HTTPS URL on port 443. Object storage is Cloudflare R2 or MinIO. Isolated mode never falls back to Haidra's R2 buckets.
 
+The isolated overlay publishes only Caddy on ports 80 and 443. The Horde, chat front, Postgres, Redis, and MinIO stay on the compose network.
+
 ## What you need
 
 - A VPS with Docker and a DNS name pointing at it
-- Ports 80 and 443 open
+- Docker Compose v2.24 or later (`ports: !reset` is required to drop the base file's published ports)
+- Host firewall rules that allow inbound 22, 80, and 443 only
 - Either a Cloudflare R2 bucket or the optional MinIO service
 - An `.env_docker` file copied from `.env_template`
+- An untracked Compose `.env` file for `HORDE_DOMAIN`, `POSTGRES_PASSWORD`, and optional MinIO credentials
 
-## Configure storage and video models
+Do not commit `.env`, `.env_docker`, or real passwords.
 
-Set these in `.env_docker`. Do not commit secrets.
+## Configure secrets and storage
+
+Create the Compose `.env` in the repository root. Compose reads this file for interpolation. Use a unique Postgres password; isolated mode refuses `changeme`.
+
+```bash
+# .env  (Compose interpolation; do not commit)
+HORDE_DOMAIN="horde.example.com"
+POSTGRES_PASSWORD="replace-with-a-long-unique-secret"
+
+# Only when starting MinIO with --profile minio
+# MINIO_ROOT_USER="horde"
+# MINIO_ROOT_PASSWORD="replace-with-a-long-secret"
+```
+
+Set these in `.env_docker`. The overlay sets `POSTGRES_PASS` from `POSTGRES_PASSWORD`, so the Horde and Postgres use the same value even if `.env_docker` still has the template placeholder.
 
 ```bash
 HORDE_ISOLATED=1
 HORDE_URL="https://horde.example.com"
 HORDE_DOMAIN="horde.example.com"
+USE_SQLITE=0
+REDIS_IP="redis"
+REDIS_SERVERS='["redis"]'
+POSTGRES_URL="postgres/postgres"
+POSTGRES_USER="postgres"
 
 # Cloudflare R2
 S3_ENDPOINT_URL="https://<accountid>.r2.cloudflarestorage.com"
@@ -49,14 +72,31 @@ R2_PUBLIC_BASE_URL="https://<public-bucket-host>"
 # AWS_SECRET_ACCESS_KEY="${MINIO_ROOT_PASSWORD}"
 # AWS_DEFAULT_REGION="us-east-1"
 # S3_ADDRESSING_STYLE="path"
-# R2_PUBLIC_BASE_URL="https://horde.example.com/minio"
+# R2_PUBLIC_BASE_URL="https://horde.example.com/minio/horde-video"
 
 HORDE_VIDEO_MODELS='["Wan 2.1 14B Alpha"]'
 VIDEO_JOB_TTL_FLOOR_SECONDS=600
 VIDEO_REQUEST_LIFETIME_SECONDS=3600
 ```
 
-`HORDE_ISOLATED=1` requires an explicit endpoint, bucket, and credentials. Startup fails if those are missing or if the endpoint is Haidra's public R2 account.
+`HORDE_ISOLATED=1` requires an explicit endpoint, bucket, and credentials. Startup fails if those are missing or if the endpoint is Haidra's public R2 account. Startup also fails if `POSTGRES_PASS` is empty or `changeme`.
+
+Redis has no password in this stack. The Horde Redis client does not take one, so Redis stays reachable only on the compose network.
+
+## Restrict the firewall
+
+Allow SSH plus HTTP and HTTPS. Leave 7001, 7002, 5432, 6379, 9000, and 9001 closed.
+
+```bash
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow 22/tcp
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw enable
+```
+
+Use the equivalent rules if the VPS is filtered by a cloud security group instead of UFW.
 
 ## Start the stack
 
@@ -64,17 +104,34 @@ VIDEO_REQUEST_LIFETIME_SECONDS=3600
 docker compose -f docker-compose.yaml -f docker-compose.vps-isolated.yaml up -d
 ```
 
-Caddy obtains a certificate for `HORDE_DOMAIN` and proxies HTTPS on port 443 to the Horde. Postgres and Redis stay on the compose network.
+Caddy obtains a certificate for `HORDE_DOMAIN` and proxies HTTPS on port 443 to the Horde. Postgres and Redis stay on the compose network because the overlay resets their published ports.
 
-To run MinIO beside the Horde:
+To run MinIO beside the Horde, set `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD` in `.env`, then:
 
 ```bash
-export MINIO_ROOT_USER=horde
-export MINIO_ROOT_PASSWORD='replace-with-a-long-secret'
 docker compose -f docker-compose.yaml -f docker-compose.vps-isolated.yaml --profile minio up -d
 ```
 
-Create the bucket in MinIO before the first video job. Point `S3_ENDPOINT_URL` at `http://minio:9000` from the Horde container. Workers upload with the presigned URL returned by `/api/v2/generate/video/pop`, so that URL must be reachable from the worker. For RunPod workers, publish MinIO or put it behind the same HTTPS hostname.
+Create the bucket in MinIO before the first video job. Point `S3_ENDPOINT_URL` at `http://minio:9000` from the Horde container. MinIO ports 9000 and 9001 stay unpublished. Caddy proxies the S3 API at `https://horde.example.com/minio/` on the same HTTPS host. The MinIO console is not proxied.
+
+Workers upload with the presigned URL returned by `/api/v2/generate/video/pop`, so that URL must be reachable from the worker. The Horde signs that URL for `S3_ENDPOINT_URL`. A remote RunPod worker cannot use `http://minio:9000`. Prefer Cloudflare R2 for workers that are not on this VPS. If those workers must use this MinIO, set `S3_ENDPOINT_URL` to `https://horde.example.com/minio` and `S3_ADDRESSING_STYLE=path` so the presigned URL is public; the Horde container must be able to reach that HTTPS URL.
+
+## Verify only HTTPS is public
+
+Render the merged Compose config and confirm that only Caddy publishes host ports:
+
+```bash
+docker compose -f docker-compose.yaml -f docker-compose.vps-isolated.yaml config
+```
+
+The `caddy` service should list `80` and `443`. `aihorde`, `aihorde_oai`, `postgres`, and `redis` should have no `published` ports. After `up -d`, check the host:
+
+```bash
+docker ps --format 'table {{.Names}}\t{{.Ports}}'
+ss -tlnp
+```
+
+`docker ps` should show published ports only for `horde_caddy` (`80` and `443`). `ss -tlnp` should show listeners on 22, 80, and 443. Postgres, Redis, the Horde API, and MinIO should not appear as `0.0.0.0` listeners.
 
 ## Point workers at the isolated Horde
 
