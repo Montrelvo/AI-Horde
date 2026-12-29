@@ -19,6 +19,12 @@ services:
       - PROFILE=docker
       - HORDE_ISOLATED=1
       - POSTGRES_PASS=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      # Compose interpolates inactive profiles too, so these stay optional. On a
+      # MinIO deploy they reach the Horde process; python-dotenv can then expand
+      # ${MINIO_ROOT_USER} in .env_docker, and isolated mode can fall back to them.
+      # R2-only deploys leave both unset. Empty values do not override R2 keys.
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-}
     expose:
       - "7001"
 
@@ -48,17 +54,22 @@ services:
       - "443:443"
     environment:
       - HORDE_DOMAIN=${HORDE_DOMAIN:?set HORDE_DOMAIN}
+      # Unset MINIO_DOMAIN keeps an internal HTTP site so R2-only deploys do not
+      # request a certificate for a MinIO hostname.
+      - MINIO_CADDY_SITE=${MINIO_DOMAIN:-http://127.0.0.1}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     networks:
-      - aihorde_network
+      aihorde_network:
+        aliases:
+          - ${MINIO_DOMAIN:-minio.localhost}
     depends_on:
       - aihorde
 
   minio:
-    image: minio/minio:latest
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
     container_name: horde_minio
     profiles: ["minio"]
     restart: unless-stopped
@@ -67,8 +78,8 @@ services:
       # Compose interpolates the whole file, including inactive profiles, so these
       # cannot use `:?` without forcing MinIO credentials on R2-only deploys.
       # Set both in the untracked `.env` before `--profile minio`.
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
     volumes:
       - minio_data:/data
     expose:

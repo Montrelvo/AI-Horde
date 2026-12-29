@@ -43,10 +43,11 @@ def resolve_object_storage_settings(environ: Mapping[str, str] | None = None) ->
     bucket = _first_env(env, "S3_BUCKET", "R2_TRANSIENT_BUCKET", "R2_VIDEO_BUCKET")
     permanent_bucket = _first_env(env, "R2_PERMANENT_BUCKET") or bucket
     source_bucket = _first_env(env, "R2_SOURCE_IMAGE_BUCKET") or bucket
-    access_key = _first_env(env, "AWS_ACCESS_KEY_ID", "S3_ACCESS_KEY_ID")
-    secret_key = _first_env(env, "AWS_SECRET_ACCESS_KEY", "S3_SECRET_ACCESS_KEY")
+    access_key = _first_env(env, "AWS_ACCESS_KEY_ID", "S3_ACCESS_KEY_ID", "MINIO_ROOT_USER")
+    secret_key = _first_env(env, "AWS_SECRET_ACCESS_KEY", "S3_SECRET_ACCESS_KEY", "MINIO_ROOT_PASSWORD")
     region = _first_env(env, "AWS_DEFAULT_REGION", "S3_REGION") or "auto"
     public_base_url = _first_env(env, "R2_PUBLIC_BASE_URL", "S3_PUBLIC_BASE_URL")
+    public_endpoint = _first_env(env, "S3_PUBLIC_ENDPOINT_URL")
     addressing_style = _first_env(env, "S3_ADDRESSING_STYLE")
     if isolated:
         missing = [
@@ -54,8 +55,8 @@ def resolve_object_storage_settings(environ: Mapping[str, str] | None = None) ->
             for name, value in (
                 ("S3_ENDPOINT_URL or R2_TRANSIENT_ACCOUNT", endpoint),
                 ("S3_BUCKET or R2_TRANSIENT_BUCKET", bucket),
-                ("AWS_ACCESS_KEY_ID", access_key),
-                ("AWS_SECRET_ACCESS_KEY", secret_key),
+                ("AWS_ACCESS_KEY_ID or MINIO_ROOT_USER", access_key),
+                ("AWS_SECRET_ACCESS_KEY or MINIO_ROOT_PASSWORD", secret_key),
             )
             if not value
         ]
@@ -85,6 +86,7 @@ def resolve_object_storage_settings(environ: Mapping[str, str] | None = None) ->
         "secret_key": secret_key,
         "region": region,
         "public_base_url": public_base_url,
+        "public_endpoint": public_endpoint,
         "addressing_style": addressing_style,
         "isolated": "1" if isolated else "0",
     }
@@ -118,6 +120,7 @@ r2_transient_bucket = _storage_settings["bucket"]
 r2_permanent_bucket = _storage_settings["permanent_bucket"]
 r2_source_image_bucket = os.getenv("R2_SOURCE_IMAGE_BUCKET", _storage_settings["source_bucket"] or "stable-horde-source-images")
 r2_public_base_url = _storage_settings["public_base_url"]
+s3_public_endpoint_url = _storage_settings["public_endpoint"]
 r2_chat_messages_bucket = os.getenv("R2_CHAT_MESSAGES_BUCKET", r2_source_image_bucket)
 """The bucket of chat requests' offloaded messages objects. It defaults to the source image bucket, beside the
 requests' images, so an existing layout is unchanged unless a deployment keeps text payloads in a bucket of their
@@ -146,6 +149,31 @@ else:
         aws_access_key_id=os.getenv("SHARED_AWS_ACCESS_ID"),
         aws_secret_access_key=os.getenv("SHARED_AWS_ACCESS_KEY"),
     )
+
+s3_presign_client = None
+s3_presign_client_shared = None
+"""Public-endpoint clients used only to sign URLs that leave this process.
+
+Server-side put/get keep using ``S3_ENDPOINT_URL``. When ``S3_PUBLIC_ENDPOINT_URL`` is
+set, workers and browsers receive URLs signed for that host so a reverse proxy can
+forward the original path and Host. Unset, signing stays on the I/O client.
+"""
+if s3_public_endpoint_url and (horde_isolated_mode() or os.getenv("S3_ENDPOINT_URL")):
+    s3_presign_client = build_object_storage_client(
+        endpoint_url=s3_public_endpoint_url,
+        access_key=_storage_settings["access_key"],
+        secret_key=_storage_settings["secret_key"],
+        region_name=_storage_settings["region"],
+        addressing_style=_storage_settings["addressing_style"],
+    )
+    s3_presign_client_shared = build_object_storage_client(
+        endpoint_url=s3_public_endpoint_url,
+        access_key=os.getenv("SHARED_AWS_ACCESS_ID") or _storage_settings["access_key"],
+        secret_key=os.getenv("SHARED_AWS_ACCESS_KEY") or _storage_settings["secret_key"],
+        region_name=_storage_settings["region"],
+        addressing_style=_storage_settings["addressing_style"],
+    )
+
 old_r2 = boto3.client(
     "s3",
     endpoint_url="https://eu2.contabostorage.com",
@@ -156,6 +184,20 @@ old_r2 = boto3.client(
 # Lists shared bucket contents
 # for key in s3_client_shared.list_objects(Bucket=r2_transient_bucket)['Contents']:
 #     logger.debug(key['Key'])
+
+
+def client_for_presigned_url(client):
+    """Return the client that should sign a URL handed to a worker or browser.
+
+    When ``S3_PUBLIC_ENDPOINT_URL`` is configured, the process I/O clients talk to the
+    internal endpoint while these signers use the public host. Other clients, including
+    the evidence store, are returned unchanged.
+    """
+    if client is s3_client and s3_presign_client is not None:
+        return s3_presign_client
+    if client is s3_client_shared and s3_presign_client_shared is not None:
+        return s3_presign_client_shared
+    return client
 
 
 @logger.catch(reraise=True)
@@ -170,7 +212,11 @@ def generate_presigned_url(client, client_method, method_parameters, expires_in=
     :return: The presigned URL.
     """
     try:
-        url = client.generate_presigned_url(ClientMethod=client_method, Params=method_parameters, ExpiresIn=expires_in)
+        url = client_for_presigned_url(client).generate_presigned_url(
+            ClientMethod=client_method,
+            Params=method_parameters,
+            ExpiresIn=expires_in,
+        )
     except ClientError:
         logger.exception(
             f"Couldn't get a presigned URL for client method {client_method}",
