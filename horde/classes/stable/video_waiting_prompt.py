@@ -17,6 +17,7 @@ from horde.r2 import generate_video_upload_url
 from horde.utils import get_random_seed
 from horde.video import (
     calculate_video_kudos,
+    normalize_video_negative_prompt,
     normalize_video_params,
     output_extension,
     video_request_lifetime_seconds,
@@ -60,8 +61,8 @@ class VideoWaitingPrompt(WaitingPrompt):
     def prepare_job_payload(self, initial_dict: dict[str, Any] | None = None) -> None:
         payload = dict(initial_dict or {})
         payload["prompt"] = self.prompt
-        negative_prompt = payload.pop("negative_prompt", None)
-        if negative_prompt:
+        negative_prompt = normalize_video_negative_prompt(payload.pop("negative_prompt", None))
+        if negative_prompt is not None:
             payload["negative_prompt"] = negative_prompt
         self.gen_payload = payload
 

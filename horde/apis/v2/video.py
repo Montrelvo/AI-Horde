@@ -35,6 +35,7 @@ from horde.video import (
     DEFAULT_VIDEO_MODELS,
     is_allowed_video_model,
     load_video_model_allowlist,
+    normalize_video_negative_prompt,
     normalize_video_params,
     validate_video_params,
 )
@@ -98,8 +99,9 @@ class VideoAsyncGenerate(GenerateTemplate):
                 + ". Allowed models: "
                 + ", ".join(load_video_model_allowlist()),
             )
-        if self.args.negative_prompt:
-            self.params["negative_prompt"] = self.args.negative_prompt
+        negative_prompt = normalize_video_negative_prompt(self.args.negative_prompt)
+        if negative_prompt is not None:
+            self.params["negative_prompt"] = negative_prompt
         try:
             self.params = normalize_video_params(self.params)
             validate_video_params(self.params)

@@ -52,6 +52,8 @@ MAX_VIDEO_HEIGHT = 1280
 MAX_VIDEO_FRAMES = 81
 MAX_VIDEO_STEPS = 50
 MIN_VIDEO_DIMENSION = 16
+MAX_VIDEO_NEGATIVE_PROMPT_CHARS = 7000
+"""Character cap for a video ``negative_prompt``, matching the image replacement-filter prompt limit."""
 
 
 def _env_int(name: str, default: int) -> int:
@@ -147,10 +149,27 @@ def content_type_for_extension(extension: str) -> str:
     return VIDEO_CONTENT_TYPES.get(extension, "application/octet-stream")
 
 
+def normalize_video_negative_prompt(value: Any) -> str | None:
+    """Return a stripped video negative prompt, or ``None`` when the worker should use its default.
+
+    Empty and whitespace-only values are omitted. The result is always a string and is capped at
+    [`MAX_VIDEO_NEGATIVE_PROMPT_CHARS`][horde.video.MAX_VIDEO_NEGATIVE_PROMPT_CHARS].
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) > MAX_VIDEO_NEGATIVE_PROMPT_CHARS:
+        return text[:MAX_VIDEO_NEGATIVE_PROMPT_CHARS]
+    return text
+
+
 def normalize_video_params(params: Mapping[str, Any] | None) -> dict[str, Any]:
     """Return video params with defaults filled and aliases resolved.
 
     ``length`` is accepted as an alias of ``frames``. ``seed`` is kept when present.
+    A non-empty ``negative_prompt`` is kept as a stripped, length-capped string.
     """
     incoming = dict(params or {})
     if "frames" not in incoming and "length" in incoming:
@@ -185,6 +204,9 @@ def normalize_video_params(params: Mapping[str, Any] | None) -> dict[str, Any]:
         normalized["use_lightx2v_lora"] = bool(normalized["use_lightx2v_lora"])
     if "n" in normalized:
         normalized["n"] = int(normalized["n"])
+    negative_prompt = normalize_video_negative_prompt(incoming.get("negative_prompt"))
+    if negative_prompt is not None:
+        normalized["negative_prompt"] = negative_prompt
     # Keep length as a synonym so workers that read either field see the same count.
     normalized["length"] = normalized["frames"]
     output_extension(normalized["output_format"])
