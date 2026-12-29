@@ -15,16 +15,11 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from PIL import Image
 
+from horde.isolated import horde_isolated_mode
 from horde.logger import logger
 
 HAIDRA_R2_ACCOUNT = "https://a223539ccf6caa2d76459c9727d276e6.r2.cloudflarestorage.com"
 """The public Haidra Cloudflare R2 account. Isolated deployments must not fall back to it."""
-
-
-def horde_isolated_mode(environ: Mapping[str, str] | None = None) -> bool:
-    """Return whether this process is an isolated Horde that must not use Haidra storage defaults."""
-    env = os.environ if environ is None else environ
-    return env.get("HORDE_ISOLATED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _first_env(environ: Mapping[str, str], *names: str) -> str | None:

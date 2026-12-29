@@ -4,8 +4,19 @@
 #
 # Automatic HTTPS on port 443 for an isolated Horde. Set HORDE_DOMAIN to the
 # public hostname that ComfyUI-Horde-Bridge and RunPod workers will call.
+# Optional MinIO stays unpublished; its S3 API is reached at /minio on the same
+# host. The MinIO console on 9001 is not proxied.
 
 {$HORDE_DOMAIN} {
 	encode gzip
-	reverse_proxy aihorde:7001
+
+	handle_path /minio/* {
+		reverse_proxy minio:9000 {
+			header_up Host {host}
+		}
+	}
+
+	handle {
+		reverse_proxy aihorde:7001
+	}
 }
